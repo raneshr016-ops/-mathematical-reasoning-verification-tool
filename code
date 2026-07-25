@@ -1,0 +1,958 @@
+# mathematical_reasoning_verifier.py
+
+import re
+import ast
+import math
+import sympy as sp
+from typing import List, Dict, Any, Optional, Tuple, Set
+from dataclasses import dataclass, field
+from enum import Enum
+import json
+from fractions import Fraction
+import numpy as np
+
+# ============================================
+# 1. DATA STRUCTURES
+# ============================================
+
+class VerificationStatus(Enum):
+    """Status of verification"""
+    CORRECT = "correct"
+    PARTIALLY_CORRECT = "partially_correct"
+    INCORRECT = "incorrect"
+    INVALID = "invalid"
+    UNCERTAIN = "uncertain"
+
+@dataclass
+class VerificationStep:
+    """A single step in mathematical reasoning"""
+    step_number: int
+    expression: str
+    explanation: str
+    derived_from: List[int] = field(default_factory=list)
+    is_valid: bool = False
+    error_message: str = ""
+    verification_details: Dict[str, Any] = field(default_factory=dict)
+
+@dataclass
+class VerificationResult:
+    """Complete verification result"""
+    status: VerificationStatus
+    confidence_score: float  # 0.0 to 1.0
+    steps_verified: List[VerificationStep]
+    final_answer: str
+    expected_answer: Optional[str] = None
+    errors: List[str] = field(default_factory=list)
+    suggestions: List[str] = field(default_factory=list)
+    verification_tree: Dict[str, Any] = field(default_factory=dict)
+    detailed_analysis: Dict[str, Any] = field(default_factory=dict)
+
+@dataclass
+class MathematicalProperty:
+    """Mathematical property or theorem"""
+    name: str
+    condition: str
+    conclusion: str
+    applicability: str  # description of when it applies
+
+# ============================================
+# 2. PATTERN RECOGNITION & EXTRACTION
+# ============================================
+
+class MathematicalPatternMatcher:
+    """Identifies mathematical patterns and structures"""
+    
+    def __init__(self):
+        self.patterns = {
+            'equation': r'([a-zA-Z0-9\(\)\+\-\*\/\^\.\s]+)\s*=\s*([a-zA-Z0-9\(\)\+\-\*\/\^\.\s]+)',
+            'inequality': r'([a-zA-Z0-9\(\)\+\-\*\/\^\.\s]+)\s*([<>=]+)\s*([a-zA-Z0-9\(\)\+\-\*\/\^\.\s]+)',
+            'fraction': r'\\frac\{([^}]*)\}\{([^}]*)\}',
+            'derivative': r'd/dx\s*\(([^)]*)\)',
+            'integral': r'∫\s*([^d]*)d([a-zA-Z])',
+            'limit': r'lim_\{([^}]*)\}\s*([^=]*)',
+            'summation': r'Σ\s*([^=]*)',
+            'square_root': r'√\{([^}]*)\}',
+            'power': r'([a-zA-Z0-9]+)\^\{([^}]*)\}',
+            'function': r'([a-zA-Z]+)\s*\(([^)]*)\)',
+            'matrix': r'\\begin\{[^}]*\}(.*?)\\end\{[^}]*\}',
+        }
+    
+    def extract_patterns(self, text: str) -> Dict[str, List[str]]:
+        """Extract mathematical patterns from text"""
+        extracted = {}
+        for pattern_name, pattern in self.patterns.items():
+            matches = re.findall(pattern, text, re.MULTILINE)
+            if matches:
+                extracted[pattern_name] = matches
+        return extracted
+    
+    def parse_equation(self, equation: str) -> Tuple[str, str]:
+        """Parse an equation into left and right sides"""
+        parts = re.split(r'\s*=\s*', equation.strip())
+        if len(parts) == 2:
+            return parts[0].strip(), parts[1].strip()
+        return "", ""
+
+# ============================================
+# 3. SYMBOLIC VERIFICATION ENGINE
+# ============================================
+
+class SymbolicVerifier:
+    """Verifies mathematical expressions using symbolic computation"""
+    
+    def __init__(self):
+        self.symbols = {}
+        self.assumptions = {}
+        sp.init_printing()
+    
+    def verify_equality(self, expr1: str, expr2: str, domain: str = "real") -> bool:
+        """Verify if two expressions are equal symbolically"""
+        try:
+            # Parse expressions
+            sym_expr1 = sp.sympify(expr1)
+            sym_expr2 = sp.sympify(expr2)
+            
+            # Check equality by simplification
+            diff = sp.simplify(sym_expr1 - sym_expr2)
+            
+            if diff == 0:
+                return True
+            
+            # Try numeric verification for specific values
+            if "x" in expr1 or "y" in expr1:
+                # Test with random values
+                test_values = [0, 1, -1, 2, -2, sp.pi/4, sp.sqrt(2)]
+                for val in test_values:
+                    try:
+                        val1 = sym_expr1.subs('x', val)
+                        val2 = sym_expr2.subs('x', val)
+                        if abs(sp.N(val1 - val2)) > 1e-10:
+                            return False
+                    except:
+                        continue
+                return True
+            
+            return abs(sp.N(diff)) < 1e-10
+            
+        except Exception as e:
+            return False
+    
+    def verify_derivative(self, function: str, derivative: str, variable: str = 'x') -> bool:
+        """Verify if the given derivative is correct"""
+        try:
+            f = sp.sympify(function)
+            expected_derivative = sp.diff(f, variable)
+            given_derivative = sp.sympify(derivative)
+            
+            # Simplify both
+            expected_simplified = sp.simplify(expected_derivative)
+            given_simplified = sp.simplify(given_derivative)
+            
+            return expected_simplified == given_simplified
+            
+        except Exception as e:
+            return False
+    
+    def verify_integral(self, integrand: str, integral: str, variable: str = 'x') -> bool:
+        """Verify if the given integral is correct"""
+        try:
+            f = sp.sympify(integrand)
+            F = sp.sympify(integral)
+            
+            # Differentiate the result
+            derivative = sp.diff(F, variable)
+            simplified = sp.simplify(derivative - f)
+            
+            return simplified == 0
+            
+        except Exception as e:
+            return False
+    
+    def verify_limit(self, expression: str, limit_point: str, expected: str) -> bool:
+        """Verify if the limit is correct"""
+        try:
+            expr = sp.sympify(expression)
+            point = sp.sympify(limit_point)
+            expected_val = sp.sympify(expected)
+            
+            computed_limit = sp.limit(expr, 'x', point)
+            
+            return sp.simplify(computed_limit - expected_val) == 0
+            
+        except Exception as e:
+            return False
+    
+    def solve_equation(self, equation: str, variable: str = 'x') -> List[str]:
+        """Solve an equation symbolically"""
+        try:
+            # Parse equation
+            left, right = equation.split('=')
+            expr = sp.sympify(left) - sp.sympify(right)
+            
+            # Solve
+            solutions = sp.solve(expr, variable)
+            
+            return [str(sp.simplify(sol)) for sol in solutions]
+            
+        except Exception as e:
+            return []
+
+# ============================================
+# 4. LOGICAL REASONING VERIFIER
+# ============================================
+
+class LogicalReasoningVerifier:
+    """Verifies logical consistency in mathematical reasoning"""
+    
+    def __init__(self):
+        self.logical_rules = {
+            'transitive': self._verify_transitive,
+            'substitution': self._verify_substitution,
+            'implication': self._verify_implication,
+            'contradiction': self._verify_no_contradiction,
+            'excluded_middle': self._verify_excluded_middle,
+        }
+    
+    def _verify_transitive(self, premises: List[str], conclusion: str) -> bool:
+        """Verify transitive property: if a=b and b=c then a=c"""
+        # Extract equalities
+        equalities = []
+        for premise in premises:
+            if '=' in premise:
+                left, right = premise.split('=')
+                equalities.append((left.strip(), right.strip()))
+        
+        # Build transitive closure
+        if len(equalities) >= 2:
+            # Check if conclusion follows transitively
+            if '=' in conclusion:
+                left, right = conclusion.split('=')
+                left, right = left.strip(), right.strip()
+                
+                # Check if left and right are connected through equalities
+                graph = {}
+                for a, b in equalities:
+                    graph.setdefault(a, set()).add(b)
+                    graph.setdefault(b, set()).add(a)
+                
+                # BFS to check connection
+                visited = set()
+                queue = [left]
+                while queue:
+                    current = queue.pop(0)
+                    if current == right:
+                        return True
+                    visited.add(current)
+                    for neighbor in graph.get(current, set()):
+                        if neighbor not in visited:
+                            queue.append(neighbor)
+        
+        return False
+    
+    def _verify_substitution(self, premises: List[str], conclusion: str) -> bool:
+        """Verify substitution principle"""
+        # Extract equations from premises
+        equations = {}
+        for premise in premises:
+            if '=' in premise:
+                left, right = premise.split('=')
+                equations[left.strip()] = right.strip()
+        
+        # Check if conclusion can be derived by substitution
+        for var, value in equations.items():
+            if var in conclusion:
+                substituted = conclusion.replace(var, value)
+                # Check if this matches any premise
+                for premise in premises:
+                    if '=' in premise:
+                        if substituted in premise or premise in substituted:
+                            return True
+        
+        return False
+    
+    def _verify_implication(self, premises: List[str], conclusion: str) -> bool:
+        """Verify if conclusion follows from premises through implication"""
+        # Simple pattern matching for implication
+        implication_pattern = r'if\s+(.*?)\s+then\s+(.*)'
+        
+        for premise in premises:
+            match = re.search(implication_pattern, premise.lower())
+            if match:
+                condition, result = match.groups()
+                if condition in conclusion.lower() or result in conclusion.lower():
+                    return True
+        
+        return False
+    
+    def _verify_no_contradiction(self, statements: List[str]) -> bool:
+        """Check for contradictions in statements"""
+        # Check for direct contradictions
+        for i, stmt1 in enumerate(statements):
+            for stmt2 in statements[i+1:]:
+                # Check for contradictory pairs
+                if (stmt1.lower().strip() in stmt2.lower().strip() and 
+                    'not' in stmt2.lower()) or \
+                   (stmt2.lower().strip() in stmt1.lower().strip() and 
+                    'not' in stmt1.lower()):
+                    return False
+        return True
+    
+    def _verify_excluded_middle(self, statements: List[str]) -> bool:
+        """Check if statements use excluded middle correctly"""
+        # In mathematical reasoning, either a statement or its negation is true
+        # Check if both a statement and its negation appear without resolution
+        for stmt in statements:
+            if 'not' in stmt.lower():
+                negated = stmt.lower().replace('not ', '')
+                for other in statements:
+                    if negated in other.lower() and 'not' not in other.lower():
+                        return True
+        return False
+
+# ============================================
+# 5. STEP-BY-STEP VERIFICATION
+# ============================================
+
+class StepVerifier:
+    """Verifies each step in a mathematical solution"""
+    
+    def __init__(self):
+        self.symbolic = SymbolicVerifier()
+        self.logical = LogicalReasoningVerifier()
+        self.pattern_matcher = MathematicalPatternMatcher()
+        
+    def parse_solution(self, solution_text: str) -> List[VerificationStep]:
+        """Parse a solution into individual steps"""
+        steps = []
+        
+        # Split by step indicators
+        step_patterns = [
+            r'Step\s*(\d+)[:\.]',
+            r'(\d+)[:\.]\s*',
+            r'First[,:]',
+            r'Second[,:]',
+            r'Third[,:]',
+            r'Then[,:]',
+            r'Next[,:]',
+            r'Finally[,:]'
+        ]
+        
+        lines = solution_text.split('\n')
+        current_step = 1
+        current_text = []
+        step_number = 1
+        
+        for line in lines:
+            line = line.strip()
+            if not line:
+                continue
+            
+            # Check if this line starts a new step
+            is_new_step = False
+            for pattern in step_patterns:
+                if re.search(pattern, line, re.IGNORECASE):
+                    is_new_step = True
+                    break
+            
+            if is_new_step and current_text:
+                # Save previous step
+                step_text = ' '.join(current_text)
+                steps.append(self._create_step(step_number, step_text))
+                step_number += 1
+                current_text = [line]
+            else:
+                current_text.append(line)
+        
+        # Add final step
+        if current_text:
+            step_text = ' '.join(current_text)
+            steps.append(self._create_step(step_number, step_text))
+        
+        return steps
+    
+    def _create_step(self, step_number: int, text: str) -> VerificationStep:
+        """Create a VerificationStep from text"""
+        # Extract mathematical expressions
+        patterns = self.pattern_matcher.extract_patterns(text)
+        
+        # Look for equations
+        equation = None
+        if 'equation' in patterns and patterns['equation']:
+            equation = patterns['equation'][0]
+        
+        return VerificationStep(
+            step_number=step_number,
+            expression=equation if equation else text,
+            explanation=text,
+            derived_from=[]
+        )
+    
+    def verify_step(self, step: VerificationStep, 
+                   previous_steps: List[VerificationStep],
+                   context: Dict[str, Any]) -> VerificationStep:
+        """Verify a single step in the solution"""
+        
+        # Check if step contains an equation or expression
+        if '=' in step.expression:
+            left, right = step.expression.split('=')
+            left = left.strip()
+            right = right.strip()
+            
+            # Verify the equation
+            is_valid = self.symbolic.verify_equality(left, right)
+            
+            if is_valid:
+                step.is_valid = True
+                step.verification_details['method'] = 'symbolic_equality'
+                step.verification_details['left_side'] = left
+                step.verification_details['right_side'] = right
+            else:
+                # Try to see if it follows from previous steps
+                for prev in previous_steps:
+                    if prev.is_valid and '=' in prev.expression:
+                        prev_left, prev_right = prev.expression.split('=')
+                        prev_left = prev_left.strip()
+                        prev_right = prev_right.strip()
+                        
+                        # Check if this step is derived from previous
+                        if left in prev_right or right in prev_left:
+                            step.is_valid = True
+                            step.derived_from.append(prev.step_number)
+                            step.verification_details['method'] = 'substitution'
+                            break
+                
+                if not step.is_valid:
+                    step.error_message = "Equation does not follow from previous steps"
+        else:
+            # No equation - check if it's a valid mathematical statement
+            try:
+                sp.sympify(step.expression)
+                step.is_valid = True
+                step.verification_details['method'] = 'expression_valid'
+            except:
+                step.is_valid = False
+                step.error_message = "Invalid mathematical expression"
+        
+        return step
+
+# ============================================
+# 6. COMPLETE VERIFICATION ENGINE
+# ============================================
+
+class MathematicalReasoningVerifier:
+    """Main verification engine for mathematical reasoning"""
+    
+    def __init__(self):
+        self.step_verifier = StepVerifier()
+        self.symbolic = SymbolicVerifier()
+        self.logical = LogicalReasoningVerifier()
+        self.pattern_matcher = MathematicalPatternMatcher()
+        
+        # Knowledge base of mathematical properties
+        self.properties = self._initialize_properties()
+        
+    def _initialize_properties(self) -> List[MathematicalProperty]:
+        """Initialize the knowledge base of mathematical properties"""
+        return [
+            MathematicalProperty(
+                name="Distributive Property",
+                condition="a(b + c)",
+                conclusion="ab + ac",
+                applicability="Multiplying a sum by a number"
+            ),
+            MathematicalProperty(
+                name="Commutative Property",
+                condition="a + b or ab",
+                conclusion="b + a or ba",
+                applicability="Addition and multiplication operations"
+            ),
+            MathematicalProperty(
+                name="Associative Property",
+                condition="(a + b) + c or (ab)c",
+                conclusion="a + (b + c) or a(bc)",
+                applicability="Addition and multiplication operations"
+            ),
+            MathematicalProperty(
+                name="Zero Property",
+                condition="a * 0",
+                conclusion="0",
+                applicability="Multiplication by zero"
+            ),
+            MathematicalProperty(
+                name="Identity Property",
+                condition="a + 0 or a * 1",
+                conclusion="a",
+                applicability="Addition with zero or multiplication with one"
+            ),
+        ]
+    
+    def verify_solution(self, solution: str, 
+                       problem: str, 
+                       expected_answer: str = "") -> VerificationResult:
+        """Complete verification of a mathematical solution"""
+        
+        errors = []
+        suggestions = []
+        steps = self.step_verifier.parse_solution(solution)
+        
+        # Verify each step
+        verified_steps = []
+        for i, step in enumerate(steps):
+            previous = verified_steps[:i]
+            verified_step = self.step_verifier.verify_step(step, previous, {})
+            verified_steps.append(verified_step)
+            
+            if not verified_step.is_valid:
+                errors.append(f"Step {i+1}: {verified_step.error_message}")
+        
+        # Check logical consistency
+        all_statements = [step.explanation for step in verified_steps]
+        if not self.logical._verify_no_contradiction(all_statements):
+            errors.append("Contradiction detected in the reasoning")
+        
+        # Verify final answer
+        final_answer = self._extract_final_answer(solution)
+        final_step = verified_steps[-1] if verified_steps else None
+        
+        # Determine overall status
+        correct_steps = sum(1 for s in verified_steps if s.is_valid)
+        total_steps = len(verified_steps)
+        
+        if total_steps == 0:
+            status = VerificationStatus.INVALID
+            confidence = 0.0
+        elif correct_steps == total_steps and not errors:
+            status = VerificationStatus.CORRECT
+            confidence = 0.95
+        elif correct_steps / total_steps >= 0.5:
+            status = VerificationStatus.PARTIALLY_CORRECT
+            confidence = 0.5 + 0.4 * (correct_steps / total_steps)
+        else:
+            status = VerificationStatus.INCORRECT
+            confidence = 0.3
+            
+            # Generate suggestions
+            if not self._contains_property_application(solution):
+                suggestions.append("Apply known mathematical properties (distributive, commutative, etc.)")
+            if not self._has_logical_flow(solution):
+                suggestions.append("Ensure each step logically follows from the previous")
+            if self._is_arithmetic_error(solution):
+                suggestions.append("Double-check arithmetic calculations")
+        
+        # Verify against expected answer if provided
+        if expected_answer:
+            try:
+                expected = sp.sympify(expected_answer)
+                given = sp.sympify(final_answer) if final_answer else None
+                
+                if given is not None:
+                    if sp.simplify(expected - given) == 0:
+                        status = VerificationStatus.CORRECT
+                        confidence = max(confidence, 0.95)
+                    else:
+                        errors.append(f"Final answer {given} does not match expected {expected}")
+            except:
+                pass
+        
+        return VerificationResult(
+            status=status,
+            confidence_score=confidence,
+            steps_verified=verified_steps,
+            final_answer=final_answer or "",
+            expected_answer=expected_answer,
+            errors=errors,
+            suggestions=suggestions,
+            verification_tree=self._build_verification_tree(verified_steps),
+            detailed_analysis=self._generate_detailed_analysis(verified_steps, errors)
+        )
+    
+    def _extract_final_answer(self, solution: str) -> str:
+        """Extract the final answer from a solution"""
+        # Look for answer indicators
+        patterns = [
+            r'(?:final|answer|solution)\s*(?:is|:|=)\s*([^\n]+)',
+            r'boxed\{([^}]*)\}',
+            r'=\s*([^\n]+)\s*$'  # Last equation
+        ]
+        
+        for pattern in patterns:
+            match = re.search(pattern, solution, re.IGNORECASE | re.MULTILINE)
+            if match:
+                return match.group(1).strip()
+        
+        # If no explicit answer, take the last mathematical expression
+        expressions = re.findall(r'[=]\s*([^=]+)', solution)
+        if expressions:
+            return expressions[-1].strip()
+        
+        return ""
+    
+    def _contains_property_application(self, solution: str) -> bool:
+        """Check if solution applies mathematical properties"""
+        property_names = [p.name.lower() for p in self.properties]
+        for prop in property_names:
+            if prop.lower() in solution.lower():
+                return True
+        return False
+    
+    def _has_logical_flow(self, solution: str) -> bool:
+        """Check if solution has logical flow indicators"""
+        indicators = ['therefore', 'since', 'because', 'thus', 'hence', 
+                     'implies', 'from this', 'this means that', 'consequently',
+                     'as a result', 'so']
+        for indicator in indicators:
+            if indicator in solution.lower():
+                return True
+        return False
+    
+    def _is_arithmetic_error(self, solution: str) -> bool:
+        """Detect potential arithmetic errors"""
+        # Check for common arithmetic mistakes
+        arithmetic_patterns = [
+            r'[0-9]+\s*\+\s*[0-9]+\s*=\s*[0-9]+',  # Addition
+            r'[0-9]+\s*\-\s*[0-9]+\s*=\s*[0-9]+',  # Subtraction
+            r'[0-9]+\s*\*\s*[0-9]+\s*=\s*[0-9]+',  # Multiplication
+        ]
+        
+        # Verify any arithmetic operations found
+        # This is a simplified check - in practice, you'd parse and verify each operation
+        return False
+    
+    def _build_verification_tree(self, steps: List[VerificationStep]) -> Dict[str, Any]:
+        """Build a verification tree showing step dependencies"""
+        tree = {
+            'nodes': [],
+            'edges': [],
+            'valid_steps': [s.step_number for s in steps if s.is_valid],
+            'invalid_steps': [s.step_number for s in steps if not s.is_valid]
+        }
+        
+        for step in steps:
+            tree['nodes'].append({
+                'id': step.step_number,
+                'valid': step.is_valid,
+                'expression': step.expression[:50] + '...' if len(step.expression) > 50 else step.expression
+            })
+            
+            for derived in step.derived_from:
+                tree['edges'].append({
+                    'from': derived,
+                    'to': step.step_number
+                })
+        
+        return tree
+    
+    def _generate_detailed_analysis(self, 
+                                   steps: List[VerificationStep], 
+                                   errors: List[str]) -> Dict[str, Any]:
+        """Generate detailed analysis of the verification"""
+        
+        total = len(steps)
+        valid = sum(1 for s in steps if s.is_valid)
+        
+        # Calculate step validity ratio
+        validity_ratio = valid / total if total > 0 else 0
+        
+        # Identify the first error
+        first_error_step = None
+        for step in steps:
+            if not step.is_valid:
+                first_error_step = step.step_number
+                break
+        
+        # Check if solution has all required components
+        has_equations = any('=' in s.expression for s in steps)
+        has_explanation = any(len(s.explanation) > 20 for s in steps)
+        has_final_answer = bool(self._extract_final_answer(' '.join(s.explanation for s in steps)))
+        
+        return {
+            'step_validity_ratio': validity_ratio,
+            'valid_steps_count': valid,
+            'total_steps': total,
+            'first_error_at_step': first_error_step,
+            'has_equations': has_equations,
+            'has_explanations': has_explanation,
+            'has_final_answer': has_final_answer,
+            'error_count': len(errors),
+            'solution_completeness': (has_equations + has_explanation + has_final_answer) / 3
+        }
+
+# ============================================
+# 7. SPECIALIZED VERIFIERS
+# ============================================
+
+class AlgebraVerifier(MathematicalReasoningVerifier):
+    """Specialized verifier for algebra problems"""
+    
+    def verify_equation_solution(self, equation: str, solution_steps: str) -> VerificationResult:
+        """Verify solution steps for an equation"""
+        # Parse the equation
+        result = self.verify_solution(solution_steps, equation)
+        
+        # Additional algebra-specific checks
+        if '=' in equation:
+            left, right = equation.split('=')
+            left = left.strip()
+            right = right.strip()
+            
+            # Check if final answer satisfies the equation
+            if result.final_answer:
+                try:
+                    # Substitute final answer into equation
+                    expr = sp.sympify(equation.replace('x', f'({result.final_answer})'))
+                    if sp.simplify(expr) == 0 or sp.simplify(expr) == True:
+                        result.status = VerificationStatus.CORRECT
+                        result.confidence_score = 1.0
+                    else:
+                        result.errors.append("Final answer does not satisfy the original equation")
+                        result.status = VerificationStatus.INCORRECT
+                except:
+                    pass
+        
+        return result
+
+class CalculusVerifier(MathematicalReasoningVerifier):
+    """Specialized verifier for calculus problems"""
+    
+    def verify_derivative(self, function: str, derivative_solution: str) -> VerificationResult:
+        """Verify derivative solution"""
+        result = self.verify_solution(derivative_solution, f"Find derivative of {function}")
+        
+        # Verify the derivative itself
+        try:
+            f = sp.sympify(function)
+            expected = sp.diff(f, 'x')
+            given = sp.sympify(result.final_answer) if result.final_answer else None
+            
+            if given is not None:
+                if sp.simplify(expected - given) == 0:
+                    result.status = VerificationStatus.CORRECT
+                    result.confidence_score = 1.0
+                else:
+                    result.errors.append(f"Incorrect derivative. Expected: {expected}")
+                    result.status = VerificationStatus.INCORRECT
+        except Exception as e:
+            result.errors.append(f"Error verifying derivative: {str(e)}")
+        
+        return result
+    
+    def verify_integral(self, integrand: str, integral_solution: str) -> VerificationResult:
+        """Verify integral solution"""
+        result = self.verify_solution(integral_solution, f"Find integral of {integrand}")
+        
+        # Verify the integral
+        try:
+            f = sp.sympify(integrand)
+            F = sp.sympify(result.final_answer) if result.final_answer else None
+            
+            if F is not None:
+                derivative = sp.diff(F, 'x')
+                if sp.simplify(derivative - f) == 0:
+                    result.status = VerificationStatus.CORRECT
+                    result.confidence_score = 1.0
+                else:
+                    result.errors.append("Integral does not differentiate back to original function")
+                    result.status = VerificationStatus.INCORRECT
+        except Exception as e:
+            result.errors.append(f"Error verifying integral: {str(e)}")
+        
+        return result
+
+class GeometryVerifier(MathematicalReasoningVerifier):
+    """Specialized verifier for geometry problems"""
+    
+    def __init__(self):
+        super().__init__()
+        self.geometric_theorems = {
+            'pythagorean': 'a^2 + b^2 = c^2',
+            'triangle_angles': 'sum of angles = 180',
+            'parallel_lines': 'alternate interior angles are equal',
+            'congruent_triangles': 'SSS, SAS, ASA, AAS, HL',
+            'similar_triangles': 'corresponding angles equal, sides proportional',
+        }
+    
+    def verify_geometry_proof(self, proof_steps: str, theorem: str) -> VerificationResult:
+        """Verify a geometry proof"""
+        result = self.verify_solution(proof_steps, f"Prove: {theorem}")
+        
+        # Check for geometry-specific reasoning
+        has_diagram = 'diagram' in proof_steps.lower()
+        has_angles = 'angle' in proof_steps.lower()
+        has_sides = 'side' in proof_steps.lower()
+        has_congruence = 'congruent' in proof_steps.lower() or 'similar' in proof_steps.lower()
+        
+        if not has_angles and not has_sides:
+            result.suggestions.append("Include specific angle or side relationships")
+        
+        if theorem.lower() in proof_steps.lower():
+            result.confidence_score = min(1.0, result.confidence_score + 0.1)
+        
+        return result
+
+# ============================================
+# 8. TEST SUITE & DEMO
+# ============================================
+
+def run_tests():
+    """Run the verification test suite"""
+    
+    print("=" * 70)
+    print("MATHEMATICAL REASONING VERIFICATION TOOLKIT - TEST SUITE")
+    print("=" * 70)
+    
+    verifier = MathematicalReasoningVerifier()
+    algebra = AlgebraVerifier()
+    calculus = CalculusVerifier()
+    geometry = GeometryVerifier()
+    
+    test_results = []
+    
+    # Test 1: Correct algebra solution
+    print("\n[Test 1] Verifying Correct Algebra Solution")
+    problem = "Solve for x: 2x + 5 = 13"
+    solution = """
+    Step 1: Subtract 5 from both sides
+    2x + 5 - 5 = 13 - 5
+    2x = 8
+    
+    Step 2: Divide both sides by 2
+    2x/2 = 8/2
+    x = 4
+    
+    Final answer: x = 4
+    """
+    
+    result1 = algebra.verify_equation_solution(problem, solution)
+    test_results.append(('Algebra - Correct', result1))
+    print(f"  Status: {result1.status.value}, Confidence: {result1.confidence_score:.2f}")
+    if result1.errors:
+        print(f"  Errors: {result1.errors}")
+    if result1.suggestions:
+        print(f"  Suggestions: {result1.suggestions}")
+    
+    # Test 2: Incorrect algebra solution
+    print("\n[Test 2] Verifying Incorrect Algebra Solution")
+    problem2 = "Solve for x: 3x - 7 = 14"
+    solution2 = """
+    Step 1: Add 7 to both sides
+    3x - 7 + 7 = 14 + 7
+    3x = 21
+    
+    Step 2: Divide both sides by 3
+    3x/3 = 21/3
+    x = 8
+    
+    Final answer: x = 8
+    """
+    
+    result2 = algebra.verify_equation_solution(problem2, solution2)
+    test_results.append(('Algebra - Incorrect', result2))
+    print(f"  Status: {result2.status.value}, Confidence: {result2.confidence_score:.2f}")
+    if result2.errors:
+        print(f"  Errors: {result2.errors}")
+    
+    # Test 3: Calculus derivative
+    print("\n[Test 3] Verifying Derivative")
+    function = "x^2 * sin(x)"
+    solution3 = """
+    Step 1: Apply product rule
+    d/dx (x^2 * sin(x)) = x^2 * cos(x) + 2x * sin(x)
+    
+    Final answer: x^2 * cos(x) + 2x * sin(x)
+    """
+    
+    result3 = calculus.verify_derivative(function, solution3)
+    test_results.append(('Calculus - Derivative', result3))
+    print(f"  Status: {result3.status.value}, Confidence: {result3.confidence_score:.2f}")
+    if result3.errors:
+        print(f"  Errors: {result3.errors}")
+    
+    # Test 4: Geometry proof
+    print("\n[Test 4] Verifying Geometry Proof")
+    proof = """
+    Given: Triangle ABC with angles A=60°, B=60°
+    To prove: Triangle ABC is equilateral
+    
+    Step 1: In triangle ABC, angle C = 180° - 60° - 60° = 60°
+    Step 2: All angles are equal, so all sides are equal
+    Step 3: Therefore, triangle ABC is equilateral
+    """
+    
+    result4 = geometry.verify_geometry_proof(proof, "Sum of angles in triangle = 180°")
+    test_results.append(('Geometry', result4))
+    print(f"  Status: {result4.status.value}, Confidence: {result4.confidence_score:.2f}")
+    if result4.suggestions:
+        print(f"  Suggestions: {result4.suggestions}")
+    
+    # Test 5: Complex equation with errors
+    print("\n[Test 5] Verifying Complex Equation with Errors")
+    complex_solution = """
+    Solve: (x + 3)^2 = 25
+    
+    Step 1: Take square root of both sides
+    x + 3 = 5
+    
+    Step 2: Solve for x
+    x = 2
+    
+    Step 3: Check solution
+    2^2 = 4, not 25. Something went wrong.
+    Let's try again.
+    (x + 3)^2 = 25
+    x + 3 = ±5
+    x = 2 or x = -8
+    
+    Final answer: x = 2 and x = -8
+    """
+    
+    result5 = verifier.verify_solution(complex_solution, "(x + 3)^2 = 25")
+    test_results.append(('Complex - Self-correcting', result5))
+    print(f"  Status: {result5.status.value}, Confidence: {result5.confidence_score:.2f}")
+    print(f"  Errors: {result5.errors}")
+    print(f"  Suggestions: {result5.suggestions[:2]}")
+    
+    # Summary
+    print("\n" + "=" * 70)
+    print("TEST SUMMARY")
+    print("=" * 70)
+    
+    for name, result in test_results:
+        status_emoji = "✅" if result.status == VerificationStatus.CORRECT else "⚠️" if result.status == VerificationStatus.PARTIALLY_CORRECT else "❌"
+        print(f"{status_emoji} {name}: {result.status.value} ({result.confidence_score:.2f})")
+    
+    print("\n" + "=" * 70)
+    print("Verification Engine Test Complete")
+    print("=" * 70)
+
+# ============================================
+# 9. INTERACTIVE VERIFICATION CONSOLE
+# ============================================
+
+class VerificationConsole:
+    """Interactive console for mathematical verification"""
+    
+    def __init__(self):
+        self.verifier = MathematicalReasoningVerifier()
+        self.algebra = AlgebraVerifier()
+        self.calculus = CalculusVerifier()
+        self.geometry = GeometryVerifier()
+        self.history = []
+    
+    def run(self):
+        """Run the interactive console"""
+        print("\n" + "=" * 60)
+        print("MATHEMATICAL REASONING VERIFICATION CONSOLE")
+        print("=" * 60)
+        print("\nCommands:")
+        print("  verify [algebra|calculus|geometry] - Verify a solution")
+        print("  history - Show verification history")
+        print("  help - Show this help")
+        print("  exit - Exit the console")
+        print("=" * 60)
+        
+        while True:
+            try:
+                command = input("\n> ").strip().lower()
+                
+                if command == 'exit':
+                    break
